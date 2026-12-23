@@ -15,6 +15,9 @@ let topic = topics[0];
 let limit = 12;
 let noticeTimer;
 let loading = true;
+let lastCheck = 0;
+let feedWarning = '';
+const checkInterval = 5 * 60 * 1000;
 
 function notify(message) {
   clearTimeout(noticeTimer);
@@ -34,6 +37,11 @@ function age(timestamp) {
 
 function updateTimes() {
   if (updated) byId('updated').textContent = `Updated ${age(updated)}`;
+  const overdue = updated && Date.now() - updated >= 60 * 60 * 1000;
+  const warning = [overdue && 'Publisher checks are delayed. Showing the last available snapshot.', feedWarning].filter(Boolean).join(' ');
+  if (byId('warning').textContent !== warning) byId('warning').textContent = warning;
+  byId('warning').hidden = !warning || savedView;
+  byId('updated').classList.toggle('stale', !!warning);
   for (const time of document.querySelectorAll('time')) time.textContent = age(Date.parse(time.dateTime));
 }
 
@@ -231,17 +239,25 @@ function setTheme(dark) {
 
 async function fetchNews(manual) {
   const button = byId('refresh');
+  const previous = updated;
+  lastCheck = Date.now();
   loading = true;
   button.disabled = true;
   button.querySelector('span').textContent = 'Refreshing...';
   byId('stories').setAttribute('aria-busy', true);
   let warning = '';
   try {
-    const response = await fetch(manual ? `./news.json?t=${Date.now()}` : './news.json', {
+    const version = manual ? lastCheck : Math.floor(lastCheck / checkInterval);
+    const response = await fetch(`./news.json?t=${version}`, {
       cache: 'no-store', signal: AbortSignal.timeout(15000),
     });
     if (!response.ok) throw new Error('Feed unavailable');
     const data = await response.json();
+    if (data.updated < updated) {
+      warning = feedWarning;
+      if (manual) notify('No newer snapshot available.');
+      return;
+    }
     const urls = new Set(stories.map(story => story.url));
     const added = data.stories.filter(story => !urls.has(story.url)).length;
     stories = data.stories;
@@ -256,15 +272,18 @@ async function fetchNews(manual) {
     if (!updated) byId('updated').textContent = 'Offline';
   } finally {
     loading = false;
-    byId('warning').textContent = warning;
-    byId('warning').hidden = !warning || savedView;
-    byId('updated').classList.toggle('stale', !!warning);
+    feedWarning = warning;
     byId('stories').setAttribute('aria-busy', false);
     button.disabled = false;
     button.querySelector('span').textContent = 'Refresh news';
     updateTimes();
-    render();
+    if (!savedView && (!previous || updated > previous)) render();
   }
+}
+
+function checkForUpdates() {
+  updateTimes();
+  if (!document.hidden && !loading && Date.now() - lastCheck >= checkInterval) fetchNews(false);
 }
 
 for (const name of topics) {
@@ -290,5 +309,6 @@ byId('more').onclick = () => { limit += 12; render(); };
 setLayout(localStorage.getItem('layout') || 'grid');
 setTheme(localStorage.getItem('theme') === 'dark');
 updateCount();
-setInterval(updateTimes, 30000);
+setInterval(checkForUpdates, 30000);
+document.addEventListener('visibilitychange', checkForUpdates);
 fetchNews(false);
